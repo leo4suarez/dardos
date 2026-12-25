@@ -7,11 +7,14 @@ import { Eye } from "../vision/eye.ts";
 import type { Frame } from "../vision/frame.ts";
 import { invert3, project, through, type H3, type P2 } from "../vision/plane.ts";
 import { button, flight, h, icon, toggle } from "./dom.ts";
+import { centre } from "./play.ts";
 
 export interface CameraHost {
   /** El lugar que queda para la imagen. */
   free: HTMLElement;
   status: () => { name: string; color: number; left: number; score: string };
+  /** Los botones para anotarle a otro. Avisa cuando se eligió. */
+  queue: (picked: () => void) => HTMLElement[];
   /** Anota la mano. Con `stay` la cámara sigue prendida para el que viene. */
   score: (hits: Hit[], stay: boolean) => void;
   /** Llegó un dardo. */
@@ -126,6 +129,10 @@ export class CameraView {
   #draw(): void {
     const { name, color, left, score } = this.#host.status();
     const who = h("header", { class: "camera-who" }, h("h1", {}, flight(FLIGHTS[color % FLIGHTS.length].css), name), h("p", { class: "note" }, score));
+    // Lo reconocido y sin anotar va para quien se elija.
+    const others = this.#host.queue(() => { this.#draw(); this.#mark(); });
+    const row = h("div", { class: "queue", role: "group", "aria-label": "A quién se le anota" }, ...others);
+    if (others.length) who.append(row);
     const tries = this.#tries(left);
     const live = this.#stream !== null;
     const byHand = () => button("Acomodarla a mano", "secondary", () => this.#byHand());
@@ -169,6 +176,7 @@ export class CameraView {
     };
     const { body, foot } = scenes[this.#stage];
     this.body.replaceChildren(...[who, ...body].filter((n): n is HTMLElement => Boolean(n)));
+    centre(row);
     this.foot.replaceChildren(...foot.filter((n): n is HTMLElement => Boolean(n)));
   }
 

@@ -15,6 +15,9 @@ const MARKS = [
 ];
 const mark = (n: number) => h("span", { class: "mark", role: "img", "aria-label": n === 3 ? "cerrado" : `${n} de 3` }, svg("0 0 24 24", "strokes", MARKS[n]));
 
+/** Con muchos jugadores la tabla se corre de costado, sin ensanchar el panel. */
+const wide = (el: HTMLTableElement) => h("div", { class: "wide" }, el);
+
 export interface TableActions {
   /** Muestra en la diana dónde cayeron los dardos de alguien. */
   look: (player: number) => void;
@@ -38,14 +41,14 @@ export function table(data: GameData, state: State, actions?: TableActions): HTM
 
   if (config.mode === "cricket") {
     const closed = (n: number) => state.seats.every((s) => s.marks[n] === 3);
-    return h("table", { class: `board cricket ${players.length > 4 ? "crowded" : ""}` },
+    return wide(h("table", { class: `board cricket ${players.length > 4 ? "crowded" : ""}` },
       h("thead", {}, h("tr", {}, h("td", {}), ...players.map((_, i) => h("th", { scope: "col", class: turnOf(i) ? "now" : "" }, who(i))))),
       h("tbody", {}, ...CRICKET.map((n, k) => h("tr", { class: closed(k) ? "shut" : "" }, h("th", { scope: "row" }, n === 25 ? "Centro" : n), ...state.seats.map((s, i) => h("td", { class: turnOf(i) ? "now" : "" }, mark(s.marks[k])))))),
       h("tfoot", {},
         h("tr", {}, h("th", { scope: "row" }, "Puntos"), ...state.seats.map((s, i) => h("td", { class: turnOf(i) ? "now" : "" }, h("span", { class: "big" }, s.score)))),
         legs && h("tr", {}, h("th", { scope: "row" }, "Piernas"), ...state.seats.map((s) => h("td", {}, s.legs))),
       ),
-    );
+    ));
   }
 
   const head = (names: string[]) => h("thead", {}, h("tr", {}, h("th", { scope: "col" }, h("span", { class: "oculto" }, "Jugador")), ...names.map((n) => h("th", { scope: "col" }, n))));
@@ -73,11 +76,11 @@ export function log(data: GameData, state: State): HTMLElement | null {
   const { players, config } = data;
   const rounds = Math.max(...turns.map((t) => t.round));
   const cell = (t: Turn | undefined) => h("td", {}, t && h("span", { class: `shot ${t.bust ? "bust" : ""}`, title: t.darts.map(label).join(", ") }, h("b", {}, t.bust ? "0" : t.scored), config.mode === "x01" && h("i", {}, t.after)));
-  return h("table", { class: "log" },
+  return wide(h("table", { class: "log" },
     h("caption", {}, config.mode === "x01" ? "Mano por mano: lo que hizo y lo que le quedó" : "Mano por mano"),
     h("thead", {}, h("tr", {}, h("th", { scope: "col" }, h("span", { class: "oculto" }, "Mano")), ...players.map((p) => h("th", { scope: "col" }, p.name)))),
     h("tbody", {}, ...Array.from({ length: rounds }, (_, k) => rounds - k).map((round) => h("tr", {}, h("th", { scope: "row" }, round), ...players.map((_, i) => cell(turns.find((t) => t.player === i && t.round === round)))))),
-  );
+  ));
 }
 
 /** Los números finos de cada uno. */
@@ -97,9 +100,9 @@ export function numbers(data: GameData, stats: readonly PlayerStats[] = statsOf(
   ];
   // Un renglón que está vacío para todos no dice nada.
   const useful = lines.filter(([, get, rare]) => !rare || stats.some((s) => get(s)));
-  return h("table", { class: "log numbers" },
+  return wide(h("table", { class: "log numbers" },
     h("caption", {}, "En números"),
     h("thead", {}, h("tr", {}, h("th", { scope: "col" }, h("span", { class: "oculto" }, "Dato")), ...players.map((p) => h("th", { scope: "col" }, p.name)))),
     h("tbody", {}, ...useful.map(([name, get]) => h("tr", {}, h("th", { scope: "row" }, name), ...stats.map((s) => h("td", {}, get(s)))))),
-  );
+  ));
 }

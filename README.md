@@ -14,7 +14,8 @@ Abre en <http://localhost:5360>. La diana en 3D usa WebGPU (Chrome, Edge o Safar
 ## Qué hace
 
 - **Juegos:** 301, 501 y 701 (con entrada y salida a elegir, y por piernas), cricket, vuelta al reloj y puntaje.
-- **Anotar:** clic o toque en el sector. Rueda, trackpad o pellizco para acercar. Con teclado: `T20`, `D16` o `5` y Enter, `B` centro, `F` fuera, `Z` deshacer, `C` cámara, `+` `−` `0` para el acercamiento.
+- **Anotar:** clic o toque en el sector. Rueda, trackpad o pellizco para acercar. Con teclado: `T20`, `D16` o `5` y Enter, `B` centro, `F` fuera, `Z` deshacer, `←` `→` cambiar de jugador, `C` cámara, `+` `−` `0` para el acercamiento.
+- **Fuera de orden:** si alguien tira antes, se toca su nombre y se le anota a él. Después vuelve quien estaba, con los dardos que ya tenía, y a quien se adelantó no le toca de nuevo hasta que los demás lo alcancen.
 - **Ayudas:** con qué cerrar (marcado en la diana), promedios, mejores manos, cantar los puntos en voz alta, corregir cualquier dardo de la mano.
 - **Podio e historial:** las partidas terminadas quedan guardadas en este navegador, con todos sus tiros. Borrar los datos del sitio las borra.
 - **Ambiente:** lámpara, luz del salón, neón o globos, color de la luz y grano de película.

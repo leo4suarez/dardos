@@ -26,7 +26,8 @@ export interface Player {
   color: number;
 }
 
-export type GameEvent = { t: "dart"; hit: Hit } | { t: "next" } | { t: "seguir" };
+/** `turno`: tira otro, aunque no le toque. Quien quedó a mitad de mano la retoma cuando vuelve. */
+export type GameEvent = { t: "dart"; hit: Hit } | { t: "next" } | { t: "turno"; player: number } | { t: "seguir" };
 
 export interface GameData {
   id: string;
@@ -48,6 +49,8 @@ export interface Turn {
   /** Mano dentro de la pierna, desde 1. */
   round: number;
   darts: Hit[];
+  /** Qué evento de la partida es cada dardo. */
+  from: number[];
   /** Lo que sumó de verdad: cero si se pasó. */
   scored: number;
   before: number;
@@ -78,6 +81,14 @@ export interface State {
   turn: Turn;
   /** Las manos terminadas, en orden. */
   turns: Turn[];
+  /** Manos empezadas que esperan a que su jugador vuelva. */
+  aside: Turn[];
+  /** A quién le toca por orden. Con la mano cerrada, el que sigue. */
+  due: number;
+  /** Quién sigue si la mano se cierra ahora; -1 si con eso termina la partida. */
+  following: number;
+  /** A quiénes se les puede anotar. */
+  free: boolean[];
   leg: number;
   over: boolean;
   /** Hay un ganador, pero todavía se puede jugar por los otros puestos. */
@@ -120,38 +131,56 @@ export function play(data: Pick<GameData, "players" | "config" | "events">): Sta
   let legDone = false;
   const best = players.map(() => 0);
 
-  const open = (player: number): Turn => {
-    const mine = turns.filter((t) => t.player === player && t.leg === leg).length;
-    return { player, leg, round: mine + 1, darts: [], scored: 0, before: seats[player].score, after: seats[player].score, bust: false, closed: false, won: false, thrown: 0 };
-  };
-  let start = seats.map(cloneSeat);
-  let turn = open(0);
+  /** Manos cerradas de cada uno en esta pierna. */
+  let hands = players.map(() => 0);
+  /** Cómo estaba cada uno al empezar su mano: ahí vuelve si se pasa. */
+  const start = seats.map(cloneSeat);
+  const aside = new Map<number, Turn>();
 
-  /** Vuelve a contar la mano abierta con los dardos que tiene. */
-  const count_ = () => {
-    const seat = (seats[turn.player] = cloneSeat(start[turn.player]));
-    turn.scored = 0;
-    turn.bust = turn.won = false;
-    let used = 0;
-    for (const hit of turn.darts) {
-      used++;
-      const points = value(hit);
-      if (config.mode === "x01") {
-        if (!seat.open) {
-          if (hit.mult !== 2) continue;
-          seat.open = true;
-        }
+  /** La mano de alguien: la que había dejado empezada, o una nueva. */
+  const take = (player: number): Turn => {
+    const held = aside.get(player);
+    if (held) {
+      aside.delete(player);
+      return held;
+    }
+    start[player] = cloneSeat(seats[player]);
+    const { score } = seats[player];
+    return { player, leg, round: hands[player] + 1, darts: [], from: [], scored: 0, before: score, after: score, bust: false, closed: false, won: false, thrown: 0 };
+  };
+  const free = (player: number) => !over && seats[player].place === null && (config.mode !== "puntaje" || hands[player] < config.rounds);
+
+  /** Sigue quien menos manos lleva, en el orden de la mesa: quien se adelantó, después espera. */
+  const following = (done: readonly number[] = hands): number => {
+    let best = -1;
+    for (let k = 0; k < count; k++) {
+      const p = (starter + k) % count;
+      if (seats[p].place !== null || (config.mode === "puntaje" && done[p] >= config.rounds)) continue;
+      if (best < 0 || done[p] < done[best]) best = p;
+    }
+    return best;
+  };
+  let turn = take(0);
+
+  const land = (hit: Hit, at: number) => {
+    const seat = seats[turn.player];
+    const points = value(hit);
+    turn.darts.push(hit);
+    turn.from.push(at);
+    if (config.mode === "x01") {
+      if (hit.mult === 2) seat.open = true;
+      if (seat.open) {
         const left = seat.score - points;
-        if (left < 0 || (left === 1 && config.out !== "simple") || (left === 0 && !endsWell(hit, config.out))) {
-          turn.bust = true;
-          break;
+        if (left < 0 || (left === 1 && config.out !== "simple") || (left === 0 && !endsWell(hit, config.out))) turn.bust = true;
+        else {
+          seat.score = left;
+          turn.scored += points;
+          turn.won = left === 0;
         }
-        seat.score = left;
-        turn.scored += points;
-        if (left === 0) turn.won = true;
-      } else if (config.mode === "cricket") {
-        const i = CRICKET.indexOf(hit.number as (typeof CRICKET)[number]);
-        if (i < 0) continue;
+      }
+    } else if (config.mode === "cricket") {
+      const i = CRICKET.indexOf(hit.number as (typeof CRICKET)[number]);
+      if (i >= 0) {
         const spare = Math.max(0, seat.marks[i] + hit.mult - 3);
         seat.marks[i] = Math.min(3, seat.marks[i] + hit.mult);
         const rivals = seats.filter((s, k) => k !== turn.player && s.place === null);
@@ -159,33 +188,32 @@ export function play(data: Pick<GameData, "players" | "config" | "events">): Sta
           seat.score += spare * hit.number;
           turn.scored += spare * hit.number;
         }
-        if (seat.marks.every((m) => m === 3) && rivals.every((s) => s.score <= seat.score)) turn.won = true;
-      } else if (config.mode === "reloj") {
-        if (hit.number === CLOCK[seat.step]) {
-          seat.step++;
-          seat.score = seat.step;
-          turn.scored++;
-        }
-        if (seat.step === CLOCK.length) turn.won = true;
-      } else {
-        seat.score += points;
-        turn.scored += points;
+        turn.won = seat.marks.every((m) => m === 3) && rivals.every((s) => s.score <= seat.score);
       }
-      if (turn.won) break;
+    } else if (config.mode === "reloj") {
+      if (hit.number === CLOCK[seat.step]) {
+        seat.step++;
+        seat.score = seat.step;
+        turn.scored++;
+      }
+      turn.won = seat.step === CLOCK.length;
+    } else {
+      seat.score += points;
+      turn.scored += points;
     }
     if (turn.bust) {
       // Se pasó: la mano entera no vale, ni siquiera si recién había entrado.
       seats[turn.player] = cloneSeat(start[turn.player]);
       turn.scored = 0;
     }
-    turn.darts.length = used;
     turn.after = seats[turn.player].score;
     turn.closed = turn.bust || turn.won || turn.darts.length === 3;
-    turn.thrown = turn.won ? turn.darts.length : turn.bust ? 3 : turn.darts.length;
+    turn.thrown = turn.bust ? 3 : turn.darts.length;
   };
 
   const finish = () => {
     if (!turn.closed) return;
+    hands[turn.player]++;
     if (turn.won) {
       const seat = seats[turn.player];
       if (!playingOn) seat.legs++;
@@ -197,7 +225,7 @@ export function play(data: Pick<GameData, "players" | "config" | "events">): Sta
       } else legDone = true;
     } else if (config.mode === "puntaje") {
       best[turn.player] = Math.max(best[turn.player], turn.scored);
-      if (turn.player === count - 1 && turn.round >= config.rounds) {
+      if (hands.every((n) => n >= config.rounds)) {
         over = true;
         // A igual puntaje, gana quien haya hecho la mejor mano.
         players.map((_, i) => i).sort((a, b) => seats[b].score - seats[a].score || best[b] - best[a]).forEach((p, i) => (seats[p].place = i + 1));
@@ -205,17 +233,23 @@ export function play(data: Pick<GameData, "players" | "config" | "events">): Sta
     }
   };
 
-  for (const event of data.events) {
+  for (const [at, event] of data.events.entries()) {
     if (event.t === "dart") {
       if (over || turn.closed) continue;
-      turn.darts.push(event.hit);
-      count_();
+      land(event.hit, at);
       finish();
     } else if (event.t === "seguir") {
       if (!over || playingOn || !canPlayOn(config, seats)) continue;
       over = false;
       playingOn = true;
       advance();
+    } else if (event.t === "turno") {
+      if (!players[event.player] || !free(event.player)) continue;
+      if (turn.closed) advance(event.player);
+      else if (event.player !== turn.player) {
+        if (turn.darts.length) aside.set(turn.player, turn);
+        turn = take(event.player);
+      }
     } else if (!over) {
       if (!turn.closed) {
         // La mano terminó antes: los dardos que faltan se cuentan como tirados y afuera.
@@ -227,29 +261,31 @@ export function play(data: Pick<GameData, "players" | "config" | "events">): Sta
     }
   }
 
-  function advance(): void {
+  function advance(to?: number): void {
     turns.push(turn);
     if (legDone) {
       legDone = false;
       leg++;
       starter = (starter + 1) % count;
       seats = seats.map((s) => freshSeat(config, s.legs));
-      start = seats.map(cloneSeat);
-      turn = open(starter);
-      return;
+      hands = players.map(() => 0);
+      // Lo que alguien había empezado se queda en la pierna que terminó.
+      turns.push(...aside.values());
+      aside.clear();
     }
-    let next = turn.player;
-    do next = (next + 1) % count;
-    while (seats[next].place !== null);
-    start = seats.map(cloneSeat);
-    turn = open(next);
+    turn = take(to ?? following());
   }
 
   const ranking = players.map((_, i) => i).sort((a, b) => {
     const [pa, pb] = [seats[a].place ?? Infinity, seats[b].place ?? Infinity];
     return (pa === pb ? 0 : pa - pb) || standing(config, seats[b]) - standing(config, seats[a]) || a - b;
   });
-  return { seats, turn, turns, leg, over, canPlayOn: over && !playingOn && canPlayOn(config, seats), ranking };
+  const after = turn.closed ? hands : hands.map((n, i) => (i === turn.player ? n + 1 : n));
+  return {
+    seats, turn, turns, aside: [...aside.values()],
+    due: legDone ? (starter + 1) % count : following(), following: legDone ? (starter + 1) % count : following(after), free: players.map((_, i) => free(i)),
+    leg, over, canPlayOn: over && !playingOn && canPlayOn(config, seats), ranking,
+  };
 }
 
 const canPlayOn = (config: Config, seats: Seat[]) => config.mode !== "puntaje" && config.legs === 1 && seats.length > 2;
@@ -269,16 +305,26 @@ export function undo(data: GameData): GameEvent[] {
 /** Cambia un dardo de la mano abierta. Los de después se vuelven a contar; si ya no entran, se van. */
 export function replaceDart(data: GameData, index: number, hit: Hit | null): GameEvent[] {
   const { turn } = play(data);
-  const from = data.events.length - turn.darts.length;
   if (index < 0 || index >= turn.darts.length) return data.events;
-  const darts = turn.darts.map((dart, i) => (i === index ? hit : dart)).filter((dart): dart is Hit => dart !== null);
-  const events: GameEvent[] = data.events.slice(0, from);
-  for (const dart of darts) {
-    const next = play({ ...data, events });
-    if (next.over || next.turn.closed) break;
-    events.push({ t: "dart", hit: dart });
+  // Si la mano se cortó para que tirara otro, sus dardos no están uno al lado del otro.
+  const later = new Set(turn.from.slice(index + 1));
+  const events = data.events.slice(0, turn.from[index]);
+  if (hit) events.push({ t: "dart", hit });
+  for (let at = turn.from[index] + 1; at < data.events.length; at++) {
+    if (later.has(at)) {
+      const { over, turn: now } = play({ ...data, events });
+      if (over || now.closed || now.player !== turn.player || now.leg !== turn.leg || now.round !== turn.round) continue;
+    }
+    events.push(data.events[at]);
   }
   return events;
+}
+
+/** Le pasa la mano a otro. Ir y volver sin tirar no deja rastro. */
+export function turnTo(data: GameData, player: number): GameEvent[] {
+  const events = data.events.at(-1)?.t === "turno" ? data.events.slice(0, -1) : [...data.events];
+  const { turn } = play({ ...data, events });
+  return turn.player === player && !turn.closed ? events : [...events, { t: "turno", player }];
 }
 
 /** A qué conviene apuntar ahora en los modos donde está fijado. */

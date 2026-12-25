@@ -2,7 +2,7 @@
 
 import { hitAt, parseShot, spot, type Hit } from "./app/board.ts";
 import { checkout } from "./app/checkout.ts";
-import { clockTarget, play, replaceDart, undo, type Config, type GameData, type GameEvent, type Player, type State } from "./app/game.ts";
+import { clockTarget, play, replaceDart, turnTo, undo, type Config, type GameData, type GameEvent, type Player, type State } from "./app/game.ts";
 import { called, caller, nickname } from "./app/sayings.ts";
 import { saveSettings, type Settings } from "./app/settings.ts";
 import { LocalHistoryStore, currentGame, type GameRecord } from "./app/storage.ts";
@@ -15,7 +15,8 @@ import { ambience } from "./ui/ambience.ts";
 import { button, choice, h, icon } from "./ui/dom.ts";
 import { ending } from "./ui/ending.ts";
 import { history } from "./ui/history.ts";
-import { PlayView } from "./ui/play.ts";
+import { allTurns } from "./app/stats.ts";
+import { PlayView, early, queue } from "./ui/play.ts";
 import { reception } from "./ui/reception.ts";
 import { rules } from "./ui/rules.ts";
 import { log, numbers, table } from "./ui/table.ts";
@@ -73,7 +74,8 @@ export class App {
     CALM.addEventListener("change", () => (scene.reducedMotion = scene.darts.reduced = CALM.matches));
 
     this.#turn = new PlayView({
-      next: () => this.#next(),
+      next: () => this.#pass(),
+      turnTo: (player) => this.#turnTo(player),
       undo: () => this.#undo(),
       out: () => this.#throw(spot(0, 0)),
       edit: (i) => this.#edit(i),
@@ -106,7 +108,10 @@ export class App {
       scene.wake();
     }, { passive: true });
     new ResizeObserver(() => this.#frame()).observe(this.#free);
-    addEventListener("resize", () => this.#frame());
+    addEventListener("resize", () => {
+      this.#frame();
+      this.#turn.settle();
+    });
     addEventListener("keydown", (e) => this.#key(e));
   }
 
@@ -358,6 +363,20 @@ export class App {
     this.#commit([...game.events, { t: "next" }]);
   }
 
+  /** Lo que hace el botón grande. */
+  #pass(): void {
+    if (this.#state && early(this.#state)) this.#turnTo(this.#state.due);
+    else this.#next();
+  }
+
+  /** Tira otro, le toque o no. Lo que quedó a medias lo espera a quien estaba. */
+  #turnTo(player: number): void {
+    const [game, state] = [this.#game, this.#state];
+    if (!game || !state?.free[player] || player === state.turn.player) return;
+    this.#sounds.play("pull", 0.7);
+    this.#commit(turnTo(game, player));
+  }
+
   #undo(): void {
     if (!this.#game?.events.length) return;
     const was = this.#state?.over;
@@ -461,6 +480,7 @@ export class App {
     this.#scroll.replaceChildren(h("div", { class: "view game" }, this.#turn.el, sheet));
     if (focus instanceof HTMLElement && focus.isConnected) focus.focus({ preventScroll: true });
     this.#scroll.scrollTop = keep;
+    this.#turn.settle();
     this.#suggest();
   }
 
@@ -486,9 +506,9 @@ export class App {
 
   /** La mano `turno` y el dardo `i` siempre dan la misma llave: corregir uno no hace volar a los otros. */
   #keyOf(i: number): string {
-    const { turn, turns } = this.#state!;
+    const { turn } = this.#state!;
     const d = turn.darts[i];
-    return `${this.#game!.id}/${turns.length}/${i}/${d.x.toFixed(2)},${d.y.toFixed(2)}`;
+    return `${this.#game!.id}/${turn.leg}/${turn.player}/${turn.round}/${i}/${d.x.toFixed(2)},${d.y.toFixed(2)}`;
   }
 
   #pins(): void {
@@ -497,7 +517,7 @@ export class App {
     else if (this.#game && this.#state && ["partida", "camara", "final", "ambiente", "reglas"].includes(this.#view)) {
       if (this.#looking !== null) {
         const [i, { color }] = [this.#looking, this.#game.players[this.#looking]];
-        const all = [...this.#state.turns, this.#state.turn].filter((t) => t.player === i).flatMap((t) => t.darts);
+        const all = allTurns(this.#state).filter((t) => t.player === i).flatMap((t) => t.darts);
         darts.show(all.slice(-MAX_DARTS).map((d, k) => ({ key: `ver/${i}/${k}`, x: d.x, y: d.y, color })), all.length > 6);
       } else {
         const { turn } = this.#state;
@@ -510,7 +530,7 @@ export class App {
 
   #exhibit(record: GameRecord | null, player: number): void {
     this.#looking = record ? player : null;
-    const hits = record ? [...play(record).turns, play(record).turn].filter((t) => t.player === player).flatMap((t) => t.darts) : [];
+    const hits = record ? allTurns(play(record)).filter((t) => t.player === player).flatMap((t) => t.darts) : [];
     this.#scene.darts.show(hits.slice(-MAX_DARTS).map((d, k) => ({ key: `${record!.id}/${player}/${k}`, x: d.x, y: d.y, color: record!.players[player].color })), true);
     this.#frame();
     this.#scene.wake();
@@ -550,6 +570,7 @@ export class App {
         if (stay) this.#next();
         else this.#show("partida");
       },
+      queue: (picked) => queue(this.#game!, this.#state!, (i) => { this.#turnTo(i); picked(); }),
       status: () => {
         const { config, players } = this.#game!;
         const { turn, seats } = this.#state!;
@@ -591,6 +612,16 @@ export class App {
     if (key === "B") return this.#pick(spot(25, 2));
     if (key === "F") return this.#pick(spot(0, 0));
     if (key === "C") return this.#show("camara");
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (target.matches("input")) return;
+      e.preventDefault();
+      const { free, turn } = this.#state;
+      const step = e.key === "ArrowLeft" ? free.length - 1 : 1;
+      let to = turn.player;
+      do to = (to + step) % free.length;
+      while (!free[to] && to !== turn.player);
+      return this.#turnTo(to);
+    }
     if (key === "+" || key === "=") return this.#zoomBy(1.6);
     if (key === "-") return this.#zoomBy(1 / 1.6);
     if (e.key !== "Enter" && e.key !== " ") return;
@@ -604,10 +635,10 @@ export class App {
       const moved = hitAt(hit.x + dx, hit.y + dy);
       return this.#pick(moved.number === hit.number && moved.mult === hit.mult ? moved : hit);
     }
-    // Un botón enfocado se aprieta solo con estas teclas.
-    if (target.closest("button, a, summary, label")) return;
+    // Un botón enfocado se aprieta solo con estas teclas; el de quien está tirando no hace nada.
+    if (target.closest("button, a, summary, label") && !target.closest(".queue [aria-pressed=true]")) return;
     e.preventDefault();
-    this.#next();
+    this.#pass();
   }
 
   #type(text: string, wrong = false): void {

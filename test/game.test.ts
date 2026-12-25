@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { hitAt, label, parseShot, spot, value } from "../src/app/board.ts";
 import { checkout } from "../src/app/checkout.ts";
-import { DEFAULT_CONFIG, play, replaceDart, undo, type Config, type GameData, type GameEvent } from "../src/app/game.ts";
+import { DEFAULT_CONFIG, play, replaceDart, turnTo, undo, type Config, type GameData, type GameEvent } from "../src/app/game.ts";
 import { statsOf } from "../src/app/stats.ts";
 
 const game = (count: number, config: Partial<Config>, shots: string): GameData => ({
   id: "x", startedAt: "", config: { ...DEFAULT_CONFIG, ...config },
   players: Array.from({ length: count }, (_, i) => ({ id: `${i}`, name: `J${i}`, color: i })),
-  // «/» pasa el turno, «+» sigue por los puestos.
-  events: shots.trim().split(/\s+/).filter(Boolean).map((s): GameEvent => (s === "/" ? { t: "next" } : s === "+" ? { t: "seguir" } : { t: "dart", hit: parseShot(s)! })),
+  // «/» pasa el turno, «@1» se lo da al jugador 1, «+» sigue por los puestos.
+  events: shots.trim().split(/\s+/).filter(Boolean).map((s): GameEvent => (s === "/" ? { t: "next" } : s[0] === "@" ? { t: "turno", player: Number(s.slice(1)) } : s === "+" ? { t: "seguir" } : { t: "dart", hit: parseShot(s)! })),
 });
 
 test("cada punto cae en su sector", () => {
@@ -102,6 +102,69 @@ test("deshacer y corregir", () => {
   const fixed = { ...data, events: data.events.slice(0, 3) };
   assert.equal(play({ ...fixed, events: replaceDart(fixed, 0, parseShot("T20")!) }).seats[0].score, 401);
   assert.equal(play({ ...fixed, events: replaceDart(fixed, 1, null) }).turn.darts.length, 2);
+});
+
+/** Quién está tirando, cuántos dardos lleva y cuánto tiene cada uno. */
+const now = (data: GameData) => {
+  const s = play(data);
+  return [s.turn.player, s.turn.darts.length, s.seats.map((seat) => seat.score).join(" ")];
+};
+
+test("tira otro antes de tiempo y después vuelve el que estaba", () => {
+  // El 2 se adelanta; vuelve el 0, sigue el 1, y al 2 no le toca de nuevo hasta la vuelta que viene.
+  assert.deepEqual(now(game(3, {}, "@2 T20 T20 T20 /")), [0, 0, "501 501 321"]);
+  assert.deepEqual(now(game(3, {}, "@2 T20 T20 T20 / 20 20 20 / 1 1 1 /")), [0, 0, "441 498 321"]);
+  const s = play(game(3, {}, "@2"));
+  assert.deepEqual([s.due, s.following], [0, 0]);
+  // Quien se adelantó dos manos espera las dos.
+  assert.equal(play(game(2, {}, "@1 1 1 1 @1 1 1 1 / 1 1 1 /")).turn.player, 0);
+});
+
+test("una mano por la mitad espera a su jugador", () => {
+  const paused = game(2, {}, "20 5 @1 T20 T20 T20");
+  assert.deepEqual(play(paused).aside.map((t) => [t.player, t.darts.length]), [[0, 2]]);
+  const back = { ...paused, events: [...paused.events, { t: "next" } as const] };
+  assert.deepEqual(now(back), [0, 2, "476 321"]);
+  assert.deepEqual(now({ ...back, events: [...back.events, { t: "dart", hit: parseShot("1")! }] }), [0, 3, "475 321"]);
+  // Si se pasa, vuelve a donde estaba antes de su primer dardo.
+  assert.deepEqual(now(game(2, { start: 50 }, "20 @1 1 1 1 / T20")), [0, 2, "50 47"]);
+  assert.equal(statsOf(paused)[0].darts, 2);
+});
+
+test("cricket: lo que ya sumó no se pierde si el otro cierra en el medio", () => {
+  const s = play(game(2, { mode: "cricket" }, "T20 20 @1 T20 T19 1 / 5"));
+  assert.deepEqual([s.turn.player, s.seats[0].score, s.turn.scored], [0, 20, 20]);
+});
+
+test("ir y volver sin tirar no deja rastro", () => {
+  const data = game(3, {}, "20");
+  const there = { ...data, events: turnTo(data, 2) };
+  assert.equal(play(there).turn.player, 2);
+  assert.deepEqual(turnTo(there, 0), data.events);
+  assert.equal(play({ ...there, events: turnTo(there, 1) }).turn.player, 1);
+  assert.equal(turnTo(there, 1).length, 2);
+  assert.deepEqual(undo(there), data.events);
+});
+
+test("elegir a otro con la mano cerrada, o al empezar otra pierna", () => {
+  assert.deepEqual(now(game(3, {}, "1 1 1 @2 20")), [2, 1, "498 501 481"]);
+  assert.equal(play(game(3, {}, "1 1 1 @2 20 20 20 /")).turn.player, 1);
+  const leg = play(game(3, { start: 40, legs: 2 }, "@1 5 @0 D20 @2 1"));
+  assert.deepEqual([leg.leg, leg.turn.player, leg.due, leg.seats[1].score, leg.aside.length], [2, 2, 1, 40, 0]);
+});
+
+test("corregir una mano que se cortó en el medio", () => {
+  const data = game(2, {}, "20 @1 1 1 1 / 5");
+  assert.deepEqual(now({ ...data, events: replaceDart(data, 0, parseShot("T20")!) }), [0, 2, "436 498"]);
+  assert.deepEqual(now({ ...data, events: replaceDart(data, 0, null) }), [0, 1, "496 498"]);
+});
+
+test("puntaje fuera de orden: termina cuando tiraron todos", () => {
+  const early = play(game(2, { mode: "puntaje", rounds: 1 }, "@1 T20 T20 T20"));
+  assert.deepEqual([early.over, early.free, early.due], [false, [true, false], 0]);
+  assert.ok(play(game(2, { mode: "puntaje", rounds: 1 }, "@1 T20 T20 T20 / 1 1 1")).over);
+  // Al que ya tiró todas no se le puede sumar otra.
+  assert.equal(play(game(2, { mode: "puntaje", rounds: 1 }, "@1 T20 T20 T20 @1")).turn.closed, true);
 });
 
 test("cierres sugeridos", () => {

@@ -25,7 +25,7 @@ export interface PlayerStats {
 
 const empty = (): PlayerStats => ({ darts: 0, points: 0, average: 0, bestTurn: 0, max: 0, ton40: 0, ton: 0, trebles: 0, doubles: 0, bulls: 0, checkout: 0, marks: 0, hits: [] });
 
-export const allTurns = (state: State): Turn[] => (state.turn.darts.length || state.turn.closed ? [...state.turns, state.turn] : state.turns);
+export const allTurns = ({ turns, aside, turn }: State): Turn[] => [...turns, ...aside, ...(turn.darts.length || turn.closed ? [turn] : [])];
 
 export function statsOf(data: Pick<GameData, "players" | "config" | "events">, state = play(data)): PlayerStats[] {
   const all = data.players.map(empty);
